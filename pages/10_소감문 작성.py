@@ -1,7 +1,8 @@
 
 import streamlit as st
 import streamlit.components.v1 as components
-from openai import OpenAI
+import urllib.request
+import urllib.error
 import json
 
 
@@ -86,7 +87,6 @@ education = st.text_input(
     placeholder="예: 식품 위생 교육, 진로 체험 교육, 인공지능 교육"
 )
 
-
 st.divider()
 
 
@@ -97,11 +97,9 @@ st.divider()
 st.subheader("② 소감문에 넣을 단어 선택")
 
 st.caption(
-    "아래 4개 카테고리에서 최소 5개, 최대 15개까지 선택하세요."
+    "4개 카테고리에서 최소 5개, 최대 15개까지 선택하세요."
 )
 
-
-# 현재 선택된 단어 개수 계산
 all_words = [
     word
     for category in word_categories.values()
@@ -117,7 +115,6 @@ selected_words = [
 selected_count = len(selected_words)
 
 
-# 카테고리별 단어 표시
 for category, words in word_categories.items():
 
     with st.expander(category, expanded=True):
@@ -155,7 +152,8 @@ for category, words in word_categories.items():
                     st.caption(meaning)
 
 
-# 체크박스 변경 후 실제 선택 상태 다시 계산
+# 선택 개수 다시 계산
+
 selected_words = [
     word
     for word in all_words
@@ -165,29 +163,18 @@ selected_words = [
 selected_count = len(selected_words)
 
 
-# 선택 개수 표시
-st.write("")
-
 col1, col2 = st.columns(2)
 
 with col1:
-    st.metric(
-        "선택한 단어",
-        f"{selected_count}개"
-    )
+    st.metric("선택한 단어", f"{selected_count}개")
 
 with col2:
-    st.metric(
-        "최대 선택 가능",
-        "15개"
-    )
+    st.metric("최대 선택 가능", "15개")
 
 if selected_count < 5:
     st.warning("최소 5개 이상의 단어를 선택해 주세요.")
-
-elif selected_count <= 15:
+else:
     st.success("단어 선택이 완료되었습니다.")
-
 
 st.divider()
 
@@ -208,12 +195,11 @@ reflection = st.text_area(
     height=150
 )
 
-
 st.divider()
 
 
 # ==========================================
-# 7. 원하는 글자 수 설정
+# 7. 원하는 글자 수
 # ==========================================
 
 st.subheader("④ 원하는 소감문 글자 수")
@@ -228,16 +214,90 @@ target_length = st.number_input(
 
 st.caption("공백을 포함한 글자 수를 기준으로 합니다.")
 
-
 st.divider()
 
 
 # ==========================================
-# 8. GPT 소감문 생성 함수
+# 8. GPT API 직접 호출 함수
+# OpenAI 패키지 설치 불필요
+# ==========================================
+
+def call_gpt_api(api_key, messages):
+
+    url = "https://api.openai.com/v1/chat/completions"
+
+    payload = {
+        "model": "gpt-4o",
+        "messages": messages,
+        "temperature": 0.7,
+        "max_tokens": 4000
+    }
+
+    data = json.dumps(
+        payload,
+        ensure_ascii=False
+    ).encode("utf-8")
+
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + api_key
+        },
+        method="POST"
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+            request,
+            timeout=120
+        ) as response:
+
+            response_data = json.loads(
+                response.read().decode("utf-8")
+            )
+
+        result = response_data["choices"][0]["message"]["content"]
+
+        if not result:
+            raise ValueError("GPT 응답 내용이 비어 있습니다.")
+
+        return result.strip()
+
+    except urllib.error.HTTPError as e:
+
+        error_body = e.read().decode(
+            "utf-8",
+            errors="replace"
+        )
+
+        try:
+            error_data = json.loads(error_body)
+            error_message = error_data.get(
+                "error", {}
+            ).get("message", "알 수 없는 API 오류")
+        except (ValueError, TypeError):
+            error_message = "API 서버에서 오류가 발생했습니다."
+
+        raise RuntimeError(
+            f"OpenAI API 오류 ({e.code}): {error_message}"
+        ) from e
+
+    except urllib.error.URLError as e:
+
+        raise RuntimeError(
+            f"인터넷 연결 오류: {e.reason}"
+        ) from e
+
+
+# ==========================================
+# 9. 소감문 작성 함수
 # ==========================================
 
 def generate_review(
-    client,
+    api_key,
     education,
     reflection,
     selected_words,
@@ -249,18 +309,18 @@ def generate_review(
     system_prompt = """
 당신은 고등학생의 교육 활동 소감문 작성을 돕는 전문가입니다.
 
-다음 작성 기준을 반드시 지켜 주세요.
+다음 기준을 반드시 지켜 주세요.
 
 1. 학생이 직접 입력한 경험과 생각을 중심으로 작성합니다.
 2. 학생이 직접 쓴 것처럼 자연스럽고 진정성 있게 표현합니다.
 3. 학교 과제 및 학교생활기록부에 활용하기 적합한 문체를 사용합니다.
-4. 단순히 교육 내용을 나열하지 말고 구체적으로 배운 점을 표현합니다.
+4. 교육 내용을 단순하게 나열하지 말고 구체적으로 배운 점을 표현합니다.
 5. 자신의 생각과 느낀 점이 충분히 드러나도록 합니다.
 6. 앞으로의 실천과 다짐을 자연스럽게 연결합니다.
 7. 입력하지 않은 경험이나 사실을 임의로 만들어 내지 않습니다.
 8. 지나치게 어려운 표현이나 과장된 표현을 사용하지 않습니다.
-9. 선택한 단어를 하나도 빠뜨리지 말고 정확한 형태로 모두 포함합니다.
-10. 선택 단어를 억지로 나열하지 않고 자연스럽게 문장에 활용합니다.
+9. 선택한 단어를 하나도 빠뜨리지 말고 정확한 형태로 포함합니다.
+10. 선택 단어를 억지로 나열하지 않고 자연스럽게 활용합니다.
 11. 결과에는 완성된 소감문만 출력합니다.
 12. 요청한 글자 수에 최대한 가깝게 작성합니다.
 """
@@ -286,32 +346,32 @@ def generate_review(
 선택한 단어는 모두 정확하게 포함해 주세요.
 """
 
-    response = client.chat.completions.create(
-        model="gpt-4o",
-        messages=[
-            {
-                "role": "system",
-                "content": system_prompt
-            },
-            {
-                "role": "user",
-                "content": user_prompt
-            }
-        ],
-        temperature=0.7,
-        max_tokens=4000
+    messages = [
+        {
+            "role": "system",
+            "content": system_prompt
+        },
+        {
+            "role": "user",
+            "content": user_prompt
+        }
+    ]
+
+    result = call_gpt_api(
+        api_key,
+        messages
     )
 
-    result = response.choices[0].message.content.strip()
-
     # 빠진 단어 확인
+
     missing_words = [
         word
         for word in selected_words
         if word not in result
     ]
 
-    # 빠진 단어가 있다면 다시 수정 요청
+    # 빠진 단어가 있다면 수정 요청
+
     if missing_words:
 
         correction_prompt = f"""
@@ -331,29 +391,27 @@ def generate_review(
 {result}
 """
 
-        correction = client.chat.completions.create(
-            model="gpt-4o",
-            messages=[
-                {
-                    "role": "system",
-                    "content": system_prompt
-                },
-                {
-                    "role": "user",
-                    "content": correction_prompt
-                }
-            ],
-            temperature=0.5,
-            max_tokens=4000
-        )
+        correction_messages = [
+            {
+                "role": "system",
+                "content": system_prompt
+            },
+            {
+                "role": "user",
+                "content": correction_prompt
+            }
+        ]
 
-        result = correction.choices[0].message.content.strip()
+        result = call_gpt_api(
+            api_key,
+            correction_messages
+        )
 
     return result
 
 
 # ==========================================
-# 9. 소감문 생성 버튼
+# 10. 소감문 생성 버튼
 # ==========================================
 
 st.subheader("⑤ AI 소감문 작성")
@@ -387,7 +445,7 @@ if generate_button:
 
         try:
 
-            api_key = st.secrets.get("gpt_api")
+            api_key = st.secrets.get("gpt_api", "")
 
             if not api_key:
 
@@ -398,14 +456,12 @@ if generate_button:
 
             else:
 
-                client = OpenAI(api_key=api_key)
-
                 with st.spinner(
                     "AI가 소감문을 작성하고 있습니다. 잠시 기다려 주세요."
                 ):
 
                     result = generate_review(
-                        client=client,
+                        api_key=api_key,
                         education=education,
                         reflection=reflection,
                         selected_words=selected_words,
@@ -417,16 +473,15 @@ if generate_button:
 
                 st.success("소감문 작성이 완료되었습니다!")
 
-        except Exception:
+        except Exception as e:
 
-            st.error(
-                "소감문 생성에 실패했습니다. "
-                "API 키, API 사용량, 모델 사용 권한을 확인해 주세요."
-            )
+            st.error("소감문 생성에 실패했습니다.")
+
+            st.error(str(e))
 
 
 # ==========================================
-# 10. 결과 표시 및 수정
+# 11. 결과 표시 및 수정
 # ==========================================
 
 if st.session_state.generated_text:
@@ -446,6 +501,7 @@ if st.session_state.generated_text:
     )
 
     # 글자 수 계산
+
     char_count = len(edited_text)
 
     st.metric(
@@ -453,10 +509,17 @@ if st.session_state.generated_text:
         f"{char_count:,}자"
     )
 
-    # 선택한 단어가 모두 포함되어 있는지 확인
+    # 선택한 단어 확인
+
+    current_selected_words = [
+        word
+        for word in all_words
+        if st.session_state.get("word_" + word, False)
+    ]
+
     missing_after_edit = [
         word
-        for word in selected_words
+        for word in current_selected_words
         if word not in edited_text
     ]
 
@@ -472,10 +535,8 @@ if st.session_state.generated_text:
         st.success("선택한 단어가 모두 포함되어 있습니다.")
 
     # ======================================
-    # 11. 복사 버튼
+    # 12. 복사 버튼
     # ======================================
-
-    st.write("")
 
     safe_text = json.dumps(
         edited_text,
